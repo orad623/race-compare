@@ -1,0 +1,8 @@
+{
+  "name": "race-compare",
+  "version": "1.0.0",
+  "description": "Compare one athlete across two WinSplits Online orienteering races",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}

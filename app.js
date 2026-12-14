@@ -1,0 +1,449 @@
+'use strict';
+/* ======================================================================
+   Race Compare – front end
+   Flow: pick race 1 + race 2  ->  pick athlete  ->  comparison
+   ====================================================================== */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const WS_EVENT = id => `https://obasen.orientering.se/winsplits/online/en/default.asp?page=classes&databaseId=${id}`;
+const WS_CLASS = (id, cat) => `https://obasen.orientering.se/winsplits/online/en/default.asp?page=table&databaseId=${id}&categoryId=${cat}`;
+
+const api = async url => {
+  const r = await fetch(url);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Request failed');
+  return j;
+};
+
+const state = { races: [null, null], athletes: [null, null], pairs: [], step: 1 };
+
+/* ------------------------------------------------------------ formatting */
+function fmt(sec, opts = {}) {
+  if (sec == null || isNaN(sec)) return '–';
+  const neg = sec < 0; sec = Math.round(Math.abs(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  const body = h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+  return (neg ? '−' : opts.plus ? '+' : '') + body;
+}
+const pct = (v, d = 1) => (v == null || isNaN(v)) ? '–' : v.toFixed(d) + '%';
+const nameKey = n => n.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean).sort().join(' ');
+
+function heat(p) { // background for % behind best split
+  if (p == null) return '';
+  if (p <= 0.5) return '#bbf7d0';
+  if (p <= 5) return '#dcfce7';
+  if (p <= 12) return '#f7fee7';
+  if (p <= 25) return '#fef9c3';
+  if (p <= 45) return '#fed7aa';
+  return '#fecaca';
+}
+
+/* --------------------------------------------------------------- stage UI */
+function setStep(n) {
+  state.step = n;
+  ['s1', 's2', 's3'].forEach((id, i) => { $('#' + id).hidden = i + 1 !== n; });
+  document.querySelectorAll('#steps li').forEach(li => {
+    const k = +li.dataset.step;
+    li.classList.toggle('on', k === n);
+    li.classList.toggle('done', k < n);
+  });
+  window.scrollTo({ top: 0 });
+}
+document.querySelectorAll('#steps li').forEach(li => li.addEventListener('click', () => {
+  const k = +li.dataset.step;
+  if (k < state.step) setStep(k);
+}));
+function showError(msg) { const e = $('#error'); e.hidden = !msg; e.textContent = msg || ''; }
+
+/* ------------------------------------------------------- step 1: pickers */
+function buildPicker(i) {
+  const el = document.createElement('div');
+  el.className = 'card picker';
+  el.innerHTML = `
+    <h3><span class="dot d${i + 1}"></span> Race ${i + 1}</h3>
+    <div class="row">
+      <input type="search" class="q" placeholder="Search event name, or paste WinSplits link" autocomplete="off">
+      <select class="range" title="How far back to search">
+        <option value="week">Last week</option><option value="month" selected>Last month</option>
+        <option value="year">Last year</option><option value="all">All time</option>
+      </select>
+    </div>
+    <div class="list"><div class="empty">Loading recent uploads…</div></div>
+    <div class="picked"></div>`;
+  const q = el.querySelector('.q'), range = el.querySelector('.range'), list = el.querySelector('.list');
+  let timer = null, seq = 0, events = [];
+
+  const renderList = () => {
+    if (!events.length) { list.innerHTML = '<div class="empty">No events found. Try “All time”, or paste a link.</div>'; return; }
+    list.innerHTML = events.map(e => `<button class="item p${i + 1}${state.races[i] && state.races[i].id === e.id ? ' sel' : ''}" data-id="${e.id}">
+      <b>${esc(e.name)}</b><small>${esc(e.date)} · ${esc(e.organiser)} · ${esc(e.country)} · ${e.classes} classes</small></button>`).join('');
+  };
+  const load = async () => {
+    const my = ++seq;
+    const text = q.value.trim();
+    const link = text.match(/databaseId=(\d+)/i) || (/^\d{4,}$/.test(text) ? [0, text] : null);
+    if (link) { await choose(+link[1]); return; }
+    list.innerHTML = '<div class="empty"><span class="spin"></span> Searching WinSplits…</div>';
+    try {
+      const r = await api(`/api/events?q=${encodeURIComponent(text)}&range=${text && range.value !== 'all' ? 'year' : range.value}`);
+      if (my !== seq) return;
+      events = r; renderList();
+    } catch (e) { list.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  };
+  const choose = async id => {
+    showError('');
+    el.querySelector('.picked').textContent = 'Loading event…';
+    try {
+      const ev = await api(`/api/event/${id}`);
+      state.races[i] = ev;
+      el.querySelector('.picked').innerHTML = `Selected: <b>${esc(ev.name)}</b> (${esc(ev.date || '')}, ${ev.classes.length} classes) · <a target="_blank" rel="noopener" href="${WS_EVENT(id)}">view on WinSplits</a>`;
+      renderList(); updateNext();
+    } catch (e) { el.querySelector('.picked').textContent = ''; showError(e.message); }
+  };
+  el.addEventListener('click', e => { const b = e.target.closest('.item'); if (b) choose(+b.dataset.id); });
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 350); });
+  range.addEventListener('change', load);
+  q.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); load(); } });
+  load();
+  el.choose = choose;
+  return el;
+}
+const pickers = [buildPicker(0), buildPicker(1)];
+pickers.forEach(p => $('#pickers').appendChild(p));
+
+function updateNext() {
+  const ok = state.races[0] && state.races[1];
+  $('#toStep2').disabled = !ok;
+  $('#s1hint').textContent = ok
+    ? (state.races[0].id === state.races[1].id ? 'Tip: these are the same event – pick two different races.' : 'Ready.')
+    : 'Choose a race in both boxes.';
+}
+
+/* ---------------------------------------------------- step 2: athletes */
+$('#toStep2').addEventListener('click', loadAthletes);
+$('#back1').addEventListener('click', () => setStep(1));
+
+async function loadAthletes() {
+  showError('');
+  setStep(2);
+  const [a, b] = state.races;
+  $('#chosen').innerHTML = [a, b].map((r, i) => `<div class="card c${i + 1}"><small>Race ${i + 1}</small><b>${esc(r.name)}</b><small>${esc(r.date || '')}</small></div>`).join('');
+  $('#athleteLoad').hidden = false; $('#athleteBox').hidden = true;
+  try {
+    const [la, lb] = await Promise.all([api(`/api/event/${a.id}/athletes`), api(`/api/event/${b.id}/athletes`)]);
+    state.athletes = [la, lb];
+    const mapB = new Map();
+    lb.forEach(x => { if (!mapB.has(nameKey(x.name))) mapB.set(nameKey(x.name), []); mapB.get(nameKey(x.name)).push(x); });
+    const seen = new Set();
+    state.pairs = [];
+    la.forEach(x => {
+      const k = nameKey(x.name);
+      if (seen.has(k) || !mapB.has(k)) return;
+      seen.add(k);
+      state.pairs.push({ a: x, b: mapB.get(k)[0] });
+    });
+    state.pairs.sort((p, q) => p.a.name.localeCompare(q.a.name));
+    $('#athleteLoad').hidden = true; $('#athleteBox').hidden = false;
+    renderAthletes();
+    const opts = l => l.slice().sort((x, y) => x.name.localeCompare(y.name)).map((x, n) => `<option value="${x.cat}|${esc(x.name)}">${esc(x.name)} – ${esc(x.className)} (${esc(x.club)})</option>`).join('');
+    $('#manA').innerHTML = opts(la); $('#manB').innerHTML = opts(lb);
+    $('#athleteSearch').focus();
+  } catch (e) { $('#athleteLoad').hidden = true; showError(e.message); }
+}
+
+function renderAthletes() {
+  const q = $('#athleteSearch').value.trim().toLowerCase();
+  const rows = state.pairs.filter(p => !q || (p.a.name + ' ' + p.a.club + ' ' + p.b.club).toLowerCase().includes(q));
+  $('#athleteList').innerHTML = rows.length
+    ? rows.slice(0, 300).map(p => `<button class="item" data-k="${esc(nameKey(p.a.name))}"><b>${esc(p.a.name)}</b>
+        <small>${esc(p.a.className)}${p.a.pos ? ' (#' + p.a.pos + ')' : ''} → ${esc(p.b.className)}${p.b.pos ? ' (#' + p.b.pos + ')' : ''} · ${esc(p.a.club)}</small></button>`).join('')
+    : `<div class="empty">${state.pairs.length ? 'No match.' : 'No athlete appears in both races under the same name. Use “Match manually” below.'}</div>`;
+}
+$('#athleteSearch').addEventListener('input', renderAthletes);
+$('#athleteList').addEventListener('click', e => {
+  const b = e.target.closest('.item'); if (!b) return;
+  const p = state.pairs.find(x => nameKey(x.a.name) === b.dataset.k);
+  if (p) runCompare(p.a, p.b);
+});
+$('#manGo').addEventListener('click', () => {
+  const pick = (sel, list) => { const [cat, name] = sel.value.split('|'); return list.find(x => String(x.cat) === cat && x.name === name); };
+  const a = pick($('#manA'), state.athletes[0]), b = pick($('#manB'), state.athletes[1]);
+  if (a && b) runCompare(a, b);
+});
+
+/* ------------------------------------------------------------ analysis */
+const mean = a => a.reduce((s, x) => s + x, 0) / (a.length || 1);
+const sd = a => { const m = mean(a); return Math.sqrt(mean(a.map(x => (x - m) ** 2))); };
+
+function analyse(data, athleteName) {
+  const key = nameKey(athleteName);
+  const all = data.runners;
+  const ok = all.filter(r => r.status === 'ok');
+  const me = all.find(r => nameKey(r.name) === key);
+  const n = data.controls.length;
+  const out = { data, me, ok, n, valid: !!(me && me.status === 'ok' && ok.length) };
+  if (!out.valid) return out;
+
+  const best = [], bestCum = [];
+  for (let i = 0; i < n; i++) best.push(Math.min(...ok.map(r => r.legs[i].t)));
+  let run = 0; best.forEach(b => { run += b; bestCum.push(run); });
+  const superman = run;
+  const winner = ok.reduce((a, b) => (b.total < a.total ? b : a));
+  const rank = 1 + ok.filter(r => r.total < me.total).length;
+
+  const legs = me.legs.map((l, i) => {
+    const behind = l.t - best[i];
+    return { i, label: data.controls[i], t: l.t, best: best[i], behind, pct: behind / best[i] * 100, rank: l.rank, loss: l.loss || 0,
+      cum: me.cum[i] && me.cum[i].t, cumRank: me.cum[i] && me.cum[i].rank };
+  });
+  const lossTotal = me.loss || legs.reduce((s, l) => s + l.loss, 0);
+  const behindWinner = me.total - winner.total;
+  const behindSuper = me.total - superman;
+  const lossPctWin = lossTotal / winner.total * 100;
+  const half = Math.ceil(n / 2);
+  const gapOf = ls => ls.reduce((s, l) => s + l.behind, 0) / ls.reduce((s, l) => s + l.best, 0) * 100;
+  const sorted = legs.slice().sort((a, b) => a.best - b.best);
+  const third = Math.ceil(n / 3);
+  const bins = n >= 6 ? [sorted.slice(0, third), sorted.slice(third, 2 * third), sorted.slice(2 * third)] : null;
+
+  Object.assign(out, {
+    best, bestCum, superman, winner, rank, field: ok.length, legs, lossTotal,
+    total: me.total, winnerTotal: winner.total,
+    behindWinner, pctWinner: behindWinner / winner.total * 100,
+    behindSuper, pctSuper: behindSuper / superman * 100,
+    lossPct: lossTotal / me.total * 100, lossPctWin,
+    speedGapPct: behindWinner / winner.total * 100 - lossPctWin,
+    top3: legs.filter(l => l.rank && l.rank <= 3).length,
+    near: legs.filter(l => l.pct <= 10).length,
+    bad: legs.filter(l => l.pct >= 30).length,
+    consistency: sd(legs.map(l => l.pct)),
+    firstHalf: gapOf(legs.slice(0, half)), secondHalf: gapOf(legs.slice(half)),
+    worst: legs.slice().sort((a, b) => b.behind - a.behind)[0],
+    lossLegs: legs.filter(l => l.loss > 0).length,
+    bins: bins && bins.map(b => gapOf(b)),
+    // progression: x = share of superman time, y = % of superman time lost so far
+    prog: [{ x: 0, y: 0 }].concat(legs.map((l, i) => ({ x: bestCum[i] / superman * 100, y: ((l.cum ?? 0) - bestCum[i]) / superman * 100, label: l.label }))),
+  });
+  return out;
+}
+
+/* ---------------------------------------------------- step 3: compare */
+async function runCompare(a, b) {
+  showError('');
+  setStep(3);
+  $('#results').innerHTML = '<div class="loading"><span class="spin"></span> Crunching splits…</div>';
+  try {
+    const [da, db] = await Promise.all([
+      api(`/api/event/${state.races[0].id}/class/${a.cat}`),
+      api(`/api/event/${state.races[1].id}/class/${b.cat}`),
+    ]);
+    const A = analyse(da, a.name), B = analyse(db, b.name);
+    const url = new URL(location.href);
+    url.search = new URLSearchParams({ a: state.races[0].id, b: state.races[1].id, n: a.name }).toString();
+    history.replaceState(null, '', url);
+    renderResults(A, B, a.name, [a, b]);
+  } catch (e) { $('#results').innerHTML = ''; showError(e.message); }
+}
+
+function renderResults(A, B, name, picks) {
+  const R = [A, B];
+  const invalid = R.map((r, i) => r.valid ? null : `Race ${i + 1}: ${name} has no complete valid set of splits (mispunch, DNF or missing splits), so this race can’t be compared leg by leg.`).filter(Boolean);
+  let html = `
+  <div class="hero"><h1>${esc(name)}</h1>
+    <div class="sub">${esc(A.data.event.name)} <span class="dot d1"></span> vs <span class="dot d2"></span> ${esc(B.data.event.name)}</div>
+    <div class="share"><button class="btn" id="copyLink">Copy shareable link</button><button class="btn" id="again">Choose another athlete</button></div>
+  </div>`;
+  if (invalid.length) html += `<div class="error">${invalid.map(esc).join('<br>')}</div>`;
+
+  html += '<div class="racecards">' + R.map((r, i) => {
+    const ev = r.data.event, p = picks[i];
+    if (!r.valid) return `<div class="rc c${i + 1}"><h3>${esc(ev.name)}</h3><div class="meta">${esc(ev.date || '')} · ${esc(r.data.className)}</div><p>No valid result.</p></div>`;
+    return `<div class="rc c${i + 1}"><h3>${esc(ev.name)}</h3>
+      <div class="meta">${esc(ev.date || '')} · ${esc(r.data.className)} · ${r.n} legs · <a target="_blank" rel="noopener" href="${WS_CLASS(ev.id, p.cat)}">WinSplits ↗</a></div>
+      <div class="kpis">
+        <div class="kpi"><div class="v">${r.rank}<span style="font-size:13px;color:var(--mute)">/${r.field}</span></div><div class="l">Place</div></div>
+        <div class="kpi"><div class="v">${fmt(r.total)}</div><div class="l">Time</div></div>
+        <div class="kpi"><div class="v">${pct(r.pctWinner)}</div><div class="l">Behind winner</div></div>
+      </div></div>`;
+  }).join('') + '</div>';
+
+  if (A.valid && B.valid) {
+    html += compareTable(A, B) + insightsCard(A, B) + chartsCard(A, B);
+  }
+  html += splitsCard(R);
+  $('#results').innerHTML = html;
+
+  $('#copyLink').onclick = e => { navigator.clipboard.writeText(location.href); e.target.textContent = 'Link copied ✓'; };
+  $('#again').onclick = () => setStep(2);
+  document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+    document.querySelectorAll('.splitpane').forEach(p => p.hidden = p.dataset.i !== b.dataset.i);
+  });
+}
+
+/* ---- comparison table */
+function row(label, a, b, o = {}) {
+  // o.lower: lower is better (default). o.diff: numeric diff fn result for display. o.sub: explanatory text
+  const d = b.num - a.num;
+  const tol = o.tol ?? 0.0001;
+  let cls = 'same', arrow = '';
+  if (Math.abs(d) > tol && !o.neutral) { const better = o.higher ? d > 0 : d < 0; cls = better ? 'better' : 'worse'; arrow = d < 0 ? '▼' : '▲'; }
+  else if (o.neutral && Math.abs(d) > tol) arrow = d < 0 ? '▼' : '▲';
+  return `<tr><td class="name">${esc(label)}${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</td><td>${a.txt}</td><td>${b.txt}</td>
+    <td class="${cls}">${arrow} ${o.dfmt ? o.dfmt(d) : ''}</td></tr>`;
+}
+const signed = (v, f) => (v > 0 ? '+' : v < 0 ? '−' : '') + f(Math.abs(v));
+
+function compareTable(A, B) {
+  const T = (x, f) => ({ num: x, txt: f(x) });
+  const pp = v => signed(v, x => x.toFixed(1)) + ' pts';
+  const rows = [
+    row('Place in class', T(A.rank / A.field * 100, v => `${A.rank}/${A.field}`), T(B.rank / B.field * 100, v => `${B.rank}/${B.field}`), { sub: 'Change shown as share of the field', dfmt: v => signed(v, x => x.toFixed(0)) + ' pts of field', tol: 0.5 }),
+    row('Time behind winner', T(A.behindWinner, v => fmt(v)), T(B.behindWinner, v => fmt(v)), { sub: 'Raw time – races differ in length, so see % below', neutral: true, dfmt: v => signed(v, x => fmt(x)), tol: 1 }),
+    row('% behind winner', T(A.pctWinner, pct), T(B.pctWinner, pct), { sub: 'Best way to compare races of different length', dfmt: pp, tol: 0.05 }),
+    row('Time behind “superman”', T(A.behindSuper, v => fmt(v)), T(B.behindSuper, v => fmt(v)), { sub: 'vs. sum of best splits in class (raw time)', neutral: true, dfmt: v => signed(v, x => fmt(x)), tol: 1 }),
+    row('% behind superman', T(A.pctSuper, pct), T(B.pctSuper, pct), { dfmt: pp, tol: 0.05 }),
+    row('Time loss (WinSplits)', T(A.lossTotal, v => fmt(v)), T(B.lossTotal, v => fmt(v)), { sub: 'Estimated time lost on mistakes (raw time)', neutral: true, dfmt: v => signed(v, x => fmt(x)), tol: 1 }),
+    row('Time loss as % of your time', T(A.lossPct, pct), T(B.lossPct, pct), { sub: 'Mistake cost, fair across race lengths', dfmt: pp, tol: 0.05 }),
+    row('Gap without time loss', T(A.speedGapPct, pct), T(B.speedGapPct, pct), { sub: '% behind winner minus time loss: pure speed/route gap', dfmt: pp, tol: 0.05 }),
+    row('Legs within 10% of best', T(A.near / A.n * 100, v => `${A.near}/${A.n}`), T(B.near / B.n * 100, v => `${B.near}/${B.n}`), { higher: true, dfmt: v => signed(v, x => x.toFixed(0)) + ' pts of legs', tol: 0.5 }),
+    row('Legs 30%+ behind best', T(A.bad / A.n * 100, v => `${A.bad}/${A.n}`), T(B.bad / B.n * 100, v => `${B.bad}/${B.n}`), { dfmt: v => signed(v, x => x.toFixed(0)) + ' pts of legs', tol: 0.5 }),
+    row('Consistency (spread of leg %)', T(A.consistency, v => v.toFixed(1)), T(B.consistency, v => v.toFixed(1)), { sub: 'Lower = steadier race', dfmt: v => signed(v, x => x.toFixed(1)), tol: 0.1 }),
+    row('First half of race: % behind best', T(A.firstHalf, pct), T(B.firstHalf, pct), { dfmt: pp, tol: 0.05 }),
+    row('Second half of race: % behind best', T(A.secondHalf, pct), T(B.secondHalf, pct), { dfmt: pp, tol: 0.05 }),
+  ];
+  return `<div class="cardwide"><h3>Side by side</h3>
+    <table class="cmp"><thead><tr><th>Measure</th><th><span class="dot d1"></span> Race 1</th><th><span class="dot d2"></span> Race 2</th><th>Change</th></tr></thead>
+    <tbody>${rows.join('')}</tbody></table>
+    <div class="note">Green = improved from Race 1 to Race 2, red = got worse. “Superman” is the sum of the fastest split on every leg in the class.</div></div>`;
+}
+
+/* ---- automatic insights */
+function insightsCard(A, B) {
+  const L = [];
+  const add = (cls, t) => L.push(`<li class="${cls}">${t}</li>`);
+  const dGap = B.pctWinner - A.pctWinner;
+  if (Math.abs(dGap) < 0.5) add('info', `<b>About the same overall.</b> You were ${pct(A.pctWinner)} behind the winner in Race 1 and ${pct(B.pctWinner)} in Race 2.`);
+  else add(dGap < 0 ? 'good' : 'bad', `<b>${dGap < 0 ? 'Closer to the winner' : 'Further from the winner'} in Race 2.</b> ${pct(A.pctWinner)} behind in Race 1 (${fmt(A.behindWinner)}) vs ${pct(B.pctWinner)} in Race 2 (${fmt(B.behindWinner)}) – a swing of ${Math.abs(dGap).toFixed(1)} percentage points.`);
+
+  // mistakes vs speed
+  const dLoss = B.lossPctWin - A.lossPctWin, dSpeed = B.speedGapPct - A.speedGapPct;
+  if (Math.abs(dLoss) >= 0.5 || Math.abs(dSpeed) >= 0.5) {
+    const main = Math.abs(dLoss) > Math.abs(dSpeed) ? 'mistakes' : 'speed';
+    add(dGap <= 0 ? 'good' : 'bad', `<b>${main === 'mistakes' ? 'The change came from time loss' : 'The change came from running speed / route'}.</b> Time loss cost ${fmt(A.lossTotal)} (${A.lossPctWin.toFixed(1)}% of winner’s time) in Race 1 and ${fmt(B.lossTotal)} (${B.lossPctWin.toFixed(1)}%) in Race 2. Without time loss you’d have been ${pct(A.speedGapPct)} vs ${pct(B.speedGapPct)} behind.`);
+  } else add('info', `<b>Mistake cost was similar.</b> Time loss was ${fmt(A.lossTotal)} vs ${fmt(B.lossTotal)}.`);
+
+  // share of gap that is mistakes
+  [A, B].forEach((r, i) => {
+    if (r.behindWinner > 30 && r.lossTotal > 0) {
+      const share = Math.max(0, Math.min(100, r.lossTotal / r.behindWinner * 100));
+      add(share > 60 ? 'bad' : 'info', `<b>Race ${i + 1}:</b> about ${share.toFixed(0)}% of your gap to the winner was time loss (${fmt(r.lossTotal)} of ${fmt(r.behindWinner)}).`);
+    }
+  });
+
+  // worst legs
+  const w = r => r.worst && r.worst.behind > 20 ? `leg ${r.worst.i + 1} (${esc(r.worst.label)}) cost ${fmt(r.worst.behind)} vs best split, ${pct(r.worst.pct, 0)} behind` : null;
+  if (w(A) || w(B)) add('info', `<b>Biggest single leg.</b> Race 1: ${w(A) || 'no leg lost more than 20 s'}. Race 2: ${w(B) || 'no leg lost more than 20 s'}.`);
+
+  // fade / fast start
+  const fade = r => r.secondHalf - r.firstHalf;
+  const fd = [A, B].map(fade);
+  const f = v => Math.abs(v) < 2 ? 'even through the race' : v > 0 ? `faded (${v.toFixed(1)} pts worse in 2nd half)` : `finished stronger (${Math.abs(v).toFixed(1)} pts better in 2nd half)`;
+  add('info', `<b>Pacing.</b> Race 1: ${f(fd[0])}. Race 2: ${f(fd[1])}.`);
+
+  // consistency
+  const dc = B.consistency - A.consistency;
+  if (Math.abs(dc) >= 0.8) add(dc < 0 ? 'good' : 'bad', `<b>${dc < 0 ? 'Steadier' : 'Less steady'} in Race 2.</b> ${B.near}/${B.n} legs within 10% of the best split (vs ${A.near}/${A.n} in Race 1); ${B.bad} legs 30%+ behind (vs ${A.bad}).`);
+
+  // leg length
+  if (A.bins && B.bins) {
+    const names = ['short', 'medium', 'long'];
+    const diffs = A.bins.map((v, k) => B.bins[k] - v);
+    const k = diffs.reduce((m, v, idx) => Math.abs(v) > Math.abs(diffs[m]) ? idx : m, 0);
+    if (Math.abs(diffs[k]) >= 2) add(diffs[k] < 0 ? 'good' : 'bad', `<b>Leg length.</b> Biggest change was on ${names[k]} legs: ${pct(A.bins[k])} behind best in Race 1 → ${pct(B.bins[k])} in Race 2.`);
+    else add('info', `<b>Leg length.</b> Short / medium / long legs: ${A.bins.map(v => pct(v, 0)).join(' / ')} behind best in Race 1, ${B.bins.map(v => pct(v, 0)).join(' / ')} in Race 2.`);
+  }
+  return `<div class="cardwide"><h3>What changed between the races</h3><ul class="insights">${L.join('')}</ul></div>`;
+}
+
+/* ---- charts (hand-rolled SVG) */
+function lineChart(A, B) {
+  const W = 760, H = 270, m = { l: 44, r: 14, t: 12, b: 34 };
+  const maxY = Math.max(1, ...A.prog.map(p => p.y), ...B.prog.map(p => p.y)) * 1.08;
+  const X = v => m.l + v / 100 * (W - m.l - m.r), Y = v => H - m.b - v / maxY * (H - m.t - m.b);
+  const step = maxY > 40 ? 10 : maxY > 18 ? 5 : maxY > 8 ? 2 : 1;
+  let g = '';
+  for (let v = 0; v <= maxY; v += step) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#e5e7eb"/><text x="${m.l - 6}" y="${Y(v) + 4}" text-anchor="end">${v}%</text>`;
+  for (let v = 0; v <= 100; v += 25) g += `<text x="${X(v)}" y="${H - 14}" text-anchor="middle">${v}%</text>`;
+  g += `<text x="${(W + m.l) / 2}" y="${H - 1}" text-anchor="middle">progress through the race (share of best-split time)</text>`;
+  const line = (r, col) => {
+    const pts = r.prog.map(p => `${X(p.x).toFixed(1)},${Y(Math.max(0, p.y)).toFixed(1)}`).join(' ');
+    return `<polyline fill="none" stroke="${col}" stroke-width="2.4" stroke-linejoin="round" points="${pts}"/>` +
+      r.prog.slice(1).map((p, i) => `<circle cx="${X(p.x).toFixed(1)}" cy="${Y(Math.max(0, p.y)).toFixed(1)}" r="3.2" fill="${col}"><title>${esc(p.label)}: ${p.y.toFixed(1)}% of superman time lost so far</title></circle>`).join('');
+  };
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Cumulative time lost">${g}${line(A, '#2563eb')}${line(B, '#ea580c')}</svg>`;
+}
+
+function barChart(r, col, maxY) {
+  const W = 760, H = 190, m = { l: 44, r: 10, t: 8, b: 26 };
+  const n = r.legs.length, bw = (W - m.l - m.r) / n;
+  const Y = v => H - m.b - Math.min(v, maxY) / maxY * (H - m.t - m.b);
+  let g = '';
+  const step = maxY > 120 ? 50 : maxY > 60 ? 25 : 10;
+  for (let v = 0; v <= maxY; v += step) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#e5e7eb"/><text x="${m.l - 6}" y="${Y(v) + 4}" text-anchor="end">${v}%</text>`;
+  r.legs.forEach((l, i) => {
+    const x = m.l + i * bw + bw * 0.12, w = bw * 0.76, y = Y(l.pct);
+    const hasLoss = l.loss > 0;
+    g += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(1, H - m.b - y).toFixed(1)}" rx="2" fill="${col}" opacity="${hasLoss ? 1 : 0.55}"${hasLoss ? ' stroke="#111827" stroke-width="1.2"' : ''}>
+      <title>Leg ${i + 1} (${esc(l.label)}): ${fmt(l.t)} · +${fmt(l.behind)} vs best (${l.pct.toFixed(0)}%) · rank ${l.rank ?? '–'}${hasLoss ? ' · time loss ' + fmt(l.loss) : ''}</title></rect>`;
+    if (n <= 40 || i % 2 === 0) g += `<text x="${(x + w / 2).toFixed(1)}" y="${H - 10}" text-anchor="middle">${i + 1}</text>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Leg by leg % behind best split">${g}</svg>`;
+}
+
+function chartsCard(A, B) {
+  const maxY = Math.max(20, Math.min(150, Math.ceil(Math.max(...A.legs.map(l => l.pct), ...B.legs.map(l => l.pct)) / 10) * 10));
+  return `<div class="cardwide"><h3>Where did the time go?</h3>
+    <div class="legend"><span><i style="background:#2563eb"></i>Race 1</span><span><i style="background:#ea580c"></i>Race 2</span></div>
+    ${lineChart(A, B)}
+    <div class="note">Each line shows the share of the race you’d lost to the best splits by that point – the end of the line is “% behind superman”. Steep sections are where time went; flat sections are where you matched the best.</div></div>
+  <div class="cardwide"><h3>Leg by leg: % behind the best split</h3>
+    <div class="legend"><span><i style="background:#2563eb"></i>Race 1</span><span style="color:var(--mute)">Dark outline = WinSplits flagged time loss on that leg · hover a bar for detail${maxY >= 150 ? ' · bars capped at 150%' : ''}</span></div>
+    ${barChart(A, '#2563eb', maxY)}
+    <div class="legend" style="margin-top:12px"><span><i style="background:#ea580c"></i>Race 2</span></div>
+    ${barChart(B, '#ea580c', maxY)}</div>`;
+}
+
+/* ---- Mesh-O style split tables */
+function splitsCard(R) {
+  const valid = R.map((r, i) => r.valid ? i : -1).filter(i => i >= 0);
+  if (!valid.length) return '';
+  const pane = (r, i) => `<div class="splitpane" data-i="${i}"${i !== valid[0] ? ' hidden' : ''}>
+    <table class="splits"><thead><tr><th>#</th><th>Leg</th><th>Split</th><th>Rank</th><th>Best</th><th>Behind best</th><th>%</th><th>Cumulative</th><th>Cum. rank</th><th>Time loss</th></tr></thead><tbody>
+    ${r.legs.map(l => `<tr class="${l.loss > 0 ? 'lossrow' : ''}"><td>${l.i + 1}</td><td>${esc(l.label)}</td><td>${fmt(l.t)}</td><td>${l.rank ?? '–'}</td><td>${fmt(l.best)}</td>
+      <td style="background:${heat(l.pct)}">${l.behind > 0 ? '+' + fmt(l.behind) : '0:00'}</td><td style="background:${heat(l.pct)}">${l.pct.toFixed(0)}%</td>
+      <td>${fmt(l.cum)}</td><td>${l.cumRank ?? '–'}</td><td>${l.loss > 0 ? fmt(l.loss) : ''}</td></tr>`).join('')}
+    <tr><td></td><td><b>Total</b></td><td><b>${fmt(r.total)}</b></td><td><b>${r.rank}</b></td><td><b>${fmt(r.superman)}</b></td><td><b>+${fmt(r.behindSuper)}</b></td><td><b>${r.pctSuper.toFixed(1)}%</b></td><td></td><td></td><td><b>${fmt(r.lossTotal)}</b></td></tr>
+    </tbody></table></div>`;
+  return `<div class="cardwide"><h3>Full splits (Mesh-O style)</h3>
+    <div class="tabs">${valid.map((i, k) => `<button data-i="${i}" class="${k === 0 ? 'on' : ''}">Race ${i + 1}: ${esc(R[i].data.event.name.slice(0, 32))}</button>`).join('')}</div>
+    ${valid.map(i => pane(R[i], i)).join('')}
+    <div class="note">“Best” is the fastest split on that leg in the class; “Behind best” and % are measured against it (the “superman” total is the sum of the best column).</div></div>`;
+}
+
+/* -------------------------------------------------------- deep links */
+(async function boot() {
+  const p = new URLSearchParams(location.search);
+  const a = +p.get('a'), b = +p.get('b'), n = p.get('n');
+  if (!a || !b) return;
+  try {
+    await Promise.all([pickers[0].choose(a), pickers[1].choose(b)]);
+    if (!(state.races[0] && state.races[1])) return;
+    if (n) {
+      await loadAthletes();
+      const k = nameKey(n);
+      const pr = state.pairs.find(x => nameKey(x.a.name) === k);
+      if (pr) runCompare(pr.a, pr.b);
+    } else loadAthletes();
+  } catch (e) { showError(e.message); }
+})();
