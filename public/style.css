@@ -101,3 +101,18 @@ svg text{font:11px system-ui,sans-serif;fill:#667085}
 .note{font-size:12.5px;color:var(--mute);margin-top:6px}
 .foot{color:var(--mute);font-size:12.5px;padding:24px 18px 40px}
 .share{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+
+.picker[hidden]{display:none}
+.summary.one{grid-template-columns:1fr}
+.rerun{border-top:5px solid #7c3aed}
+.kpis.big{grid-template-columns:repeat(4,1fr)}
+@media(max-width:760px){.kpis.big{grid-template-columns:repeat(2,1fr)}}
+.kpi.hi{background:#ede9fe}
+.sliders{display:grid;grid-template-columns:repeat(3,1fr) auto;gap:14px;align-items:end;margin:14px 0}
+@media(max-width:760px){.sliders{grid-template-columns:1fr}}
+.sliders label{font-size:13px;display:block}
+.sliders label b{float:right}
+.sliders input{width:100%}
+.sliders small{display:block;color:var(--mute);font-size:11.5px;line-height:1.3}
+.scen td,.scen th{text-align:right}
+.scen td:first-child,.scen th:first-child{text-align:left}

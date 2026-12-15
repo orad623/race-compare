@@ -24,10 +24,11 @@
 
   <!-- STEP 1 -->
   <section id="s1">
-    <p class="lead">Search WinSplits Online for each race, or paste a WinSplits link. Recent uploads appear automatically.</p>
+    <p class="lead" id="s1lead">Search WinSplits Online for each race, or paste a WinSplits link. Recent uploads appear automatically. To compare two courses from the same event, pick the same event in both boxes.</p>
     <div class="two" id="pickers"></div>
     <div class="actions">
       <button class="btn primary" id="toStep2" disabled>Next: choose athlete →</button>
+      <button class="btn" id="modeBtn">Or: estimate a second run of one race</button>
       <span class="hint" id="s1hint">Choose a race in both boxes.</span>
     </div>
   </section>
@@ -37,7 +38,7 @@
     <div class="two summary" id="chosen"></div>
     <div id="athleteLoad" class="loading" hidden><span class="spin"></span> Loading every class in both races from WinSplits… (big events can take up to a minute the first time)</div>
     <div id="athleteBox" hidden>
-      <h2>Athletes found in both races</h2>
+      <h2 id="athleteTitle">Athletes found in both races</h2>
       <input id="athleteSearch" class="search" type="search" placeholder="Type a name or club…" autocomplete="off">
       <div class="list" id="athleteList"></div>
       <details class="manual">
