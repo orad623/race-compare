@@ -15,7 +15,7 @@ const api = async url => {
   return j;
 };
 
-const state = { races: [null, null], athletes: [null, null], pairs: [], step: 1, mode: 'compare' };
+const state = { races: [null, null], athletes: [null, null], pairs: [], step: 1 };
 let LBL = ['Race 1', 'Race 2'];
 
 /* ------------------------------------------------------------ formatting */
@@ -113,25 +113,12 @@ const pickers = [buildPicker(0), buildPicker(1)];
 pickers.forEach(p => $('#pickers').appendChild(p));
 
 function updateNext() {
-  const rerun = state.mode === 'rerun';
-  const ok = state.races[0] && (rerun || state.races[1]);
+  const ok = state.races[0] && state.races[1];
   $('#toStep2').disabled = !ok;
-  $('#s1hint').textContent = !ok ? (rerun ? 'Choose a race.' : 'Choose a race in both boxes.')
-    : (!rerun && state.races[0].id === state.races[1].id
+  $('#s1hint').textContent = !ok ? 'Choose a race in both boxes.'
+    : (state.races[0].id === state.races[1].id
       ? 'Same event in both boxes: you’ll compare one athlete’s two different classes / courses.' : 'Ready.');
 }
-function setMode(m) {
-  state.mode = m;
-  const rerun = m === 'rerun';
-  pickers[1].hidden = rerun;
-  pickers[0].querySelector('h3').lastChild.textContent = rerun ? ' Race to re-run' : ' Race 1';
-  $('#modeBtn').textContent = rerun ? '← Back to comparing two races' : 'Or: estimate a second run of one race';
-  $('#s1lead').textContent = rerun
-    ? 'Pick the race. Next you’ll choose the athlete and get an estimate of how a second run (knowing the course and routes) would go.'
-    : 'Search WinSplits Online for each race, or paste a WinSplits link. Recent uploads appear automatically. To compare two courses from the same event, pick the same event in both boxes.';
-  updateNext();
-}
-$('#modeBtn').addEventListener('click', () => setMode(state.mode === 'rerun' ? 'compare' : 'rerun'));
 
 /* ---------------------------------------------------- step 2: athletes */
 $('#toStep2').addEventListener('click', loadAthletes);
@@ -140,19 +127,14 @@ $('#back1').addEventListener('click', () => setStep(1));
 async function loadAthletes() {
   showError('');
   setStep(2);
-  const rerun = state.mode === 'rerun';
   const [a, b] = state.races;
-  $('#chosen').innerHTML = (rerun ? [a] : [a, b]).map((r, i) => `<div class="card c${i + 1}"><small>${rerun ? 'Race to re-run' : 'Race ' + (i + 1)}</small><b>${esc(r.name)}</b><small>${esc(r.date || '')}</small></div>`).join('');
-  $('#chosen').classList.toggle('one', rerun);
+  $('#chosen').innerHTML = [a, b].map((r, i) => `<div class="card c${i + 1}"><small>Race ${i + 1}</small><b>${esc(r.name)}</b><small>${esc(r.date || '')}</small></div>`).join('');
   $('#athleteLoad').hidden = false; $('#athleteBox').hidden = true;
-  document.querySelector('details.manual').hidden = rerun;
   try {
-    const [la, lb] = await Promise.all([api(`/api/event/${a.id}/athletes`), rerun ? Promise.resolve([]) : api(`/api/event/${b.id}/athletes`)]);
+    const [la, lb] = await Promise.all([api(`/api/event/${a.id}/athletes`), api(`/api/event/${b.id}/athletes`)]);
     state.athletes = [la, lb];
     state.pairs = [];
-    if (rerun) {
-      la.forEach(x => state.pairs.push({ a: x, b: null }));
-    } else if (a.id === b.id) {
+    if (a.id === b.id) {
       // same event: athletes who appear in two different classes
       const by = new Map();
       la.forEach(x => { const k = nameKey(x.name); if (!by.has(k)) by.set(k, []); by.get(k).push(x); });
@@ -169,26 +151,24 @@ async function loadAthletes() {
       });
     }
     state.pairs.sort((p, q) => p.a.name.localeCompare(q.a.name));
-    $('#athleteTitle').textContent = rerun ? 'Choose the athlete' : (a.id === b.id ? 'Athletes who ran more than one class in this event' : 'Athletes found in both races');
+    $('#athleteTitle').textContent = a.id === b.id ? 'Athletes who ran more than one class in this event' : 'Athletes found in both races';
     $('#athleteLoad').hidden = true; $('#athleteBox').hidden = false;
     renderAthletes();
     const opts = l => l.slice().sort((x, y) => x.name.localeCompare(y.name)).map(x => `<option value="${x.cat}|${esc(x.name)}">${esc(x.name)} – ${esc(x.className)} (${esc(x.club)})</option>`).join('');
-    $('#manA').innerHTML = opts(la); $('#manB').innerHTML = opts(lb.length ? lb : la);
+    $('#manA').innerHTML = opts(la); $('#manB').innerHTML = opts(lb);
     $('#athleteSearch').focus();
   } catch (e) { $('#athleteLoad').hidden = true; showError(e.message); }
 }
 
 function renderAthletes() {
   const q = $('#athleteSearch').value.trim().toLowerCase();
-  const rerun = state.mode === 'rerun';
-  const rows = state.pairs.filter(p => !q || (p.a.name + ' ' + p.a.club + ' ' + (p.b ? p.b.club : '')).toLowerCase().includes(q));
-  const empty = rerun ? 'No match.' : (state.races[0].id === state.races[1].id
+  const rows = state.pairs.filter(p => !q || (p.a.name + ' ' + p.a.club + ' ' + p.b.club).toLowerCase().includes(q));
+  const empty = state.races[0].id === state.races[1].id
     ? 'Nobody in this event is listed in two classes. Pick two different events, or use “Match manually”.'
-    : 'No athlete appears in both races under the same name. Use “Match manually” below.');
+    : 'No athlete appears in both races under the same name. Use “Match manually” below.';
   $('#athleteList').innerHTML = rows.length
     ? rows.slice(0, 300).map(p => `<button class="item" data-k="${esc(nameKey(p.a.name))}" data-c="${p.a.cat}"><b>${esc(p.a.name)}</b>
-        <small>${rerun ? `${esc(p.a.className)}${p.a.pos ? ' (#' + p.a.pos + ')' : ''} · ${esc(p.a.club)}`
-          : `${esc(p.a.className)}${p.a.pos ? ' (#' + p.a.pos + ')' : ''} → ${esc(p.b.className)}${p.b.pos ? ' (#' + p.b.pos + ')' : ''} · ${esc(p.a.club)}`}</small></button>`).join('')
+        <small>${esc(p.a.className)}${p.a.pos ? ' (#' + p.a.pos + ')' : ''} → ${esc(p.b.className)}${p.b.pos ? ' (#' + p.b.pos + ')' : ''} · ${esc(p.a.club)}</small></button>`).join('')
     : `<div class="empty">${state.pairs.length ? 'No match.' : empty}</div>`;
 }
 $('#athleteSearch').addEventListener('input', renderAthletes);
@@ -196,7 +176,7 @@ $('#athleteList').addEventListener('click', e => {
   const b = e.target.closest('.item'); if (!b) return;
   const p = state.pairs.find(x => nameKey(x.a.name) === b.dataset.k && String(x.a.cat) === b.dataset.c);
   if (!p) return;
-  if (state.mode === 'rerun') runRerun(p.a); else runCompare(p.a, p.b);
+  runCompare(p.a, p.b);
 });
 $('#manGo').addEventListener('click', () => {
   const pick = (sel, list) => { const [cat, name] = sel.value.split('|'); return list.find(x => String(x.cat) === cat && x.name === name); };
@@ -224,12 +204,19 @@ function analyse(data, athleteName) {
   const winner = ok.reduce((a, b) => (b.total < a.total ? b : a));
   const rank = 1 + ok.filter(r => r.total < me.total).length;
 
-  let wRun = 0, mRun = 0;
+  // leader at each control = whoever has the lowest running total there (not necessarily the race winner)
+  const leaderCum = [];
+  const runs = ok.map(() => 0);
+  for (let i = 0; i < n; i++) {
+    ok.forEach((r, k) => { runs[k] += r.legs[i].t; });
+    leaderCum.push(Math.min(...runs));
+  }
+  let mRun = 0;
   const legs = me.legs.map((l, i) => {
     const behind = l.t - best[i];
-    wRun += winner.legs[i].t; mRun += l.t;
+    mRun += l.t;
     return { i, label: data.controls[i], t: l.t, best: best[i], behind, pct: behind / best[i] * 100, rank: l.rank, loss: l.loss || 0,
-      cumBehindWin: mRun - wRun, cum: me.cum[i] && me.cum[i].t, cumRank: me.cum[i] && me.cum[i].rank };
+      cumBehindLead: mRun - leaderCum[i], cum: me.cum[i] && me.cum[i].t, cumRank: me.cum[i] && me.cum[i].rank };
   });
   const lossTotal = me.loss || legs.reduce((s, l) => s + l.loss, 0);
   const behindWinner = me.total - winner.total;
@@ -281,17 +268,15 @@ async function runCompare(a, b) {
   } catch (e) { $('#results').innerHTML = ''; showError(e.message); }
 }
 
-function renderResults(A, B, name, picks, extraHtml = '') {
+function renderResults(A, B, name, picks) {
   const R = [A, B];
   const invalid = R.map((r, i) => r.valid ? null : `${LBL[i]}: ${name} has no complete valid set of splits (mispunch, DNF or missing splits), so this race can’t be compared leg by leg.`).filter(Boolean);
   let html = `
   <div class="hero"><h1>${esc(name)}</h1>
-    <div class="sub">${state.mode === 'rerun' ? esc(A.data.event.name) + ' · actual run vs estimated second run'
-      : A.data.event.id === B.data.event.id ? esc(A.data.event.name) + ' · <span class="dot d1"></span> ' + LBL[0] + ' vs <span class="dot d2"></span> ' + LBL[1]
+    <div class="sub">${A.data.event.id === B.data.event.id ? esc(A.data.event.name) + ' · <span class="dot d1"></span> ' + LBL[0] + ' vs <span class="dot d2"></span> ' + LBL[1]
       : esc(A.data.event.name) + ' <span class="dot d1"></span> vs <span class="dot d2"></span> ' + esc(B.data.event.name)}</div>
     <div class="share"><button class="btn" id="copyLink">Copy shareable link</button><button class="btn" id="again">Choose another athlete</button></div>
   </div>`;
-  html += extraHtml;
   if (invalid.length) html += `<div class="error">${invalid.map(esc).join('<br>')}</div>`;
 
   html += '<div class="racecards">' + R.map((r, i) => {
@@ -314,7 +299,6 @@ function renderResults(A, B, name, picks, extraHtml = '') {
 
   $('#copyLink').onclick = e => { navigator.clipboard.writeText(location.href); e.target.textContent = 'Link copied ✓'; };
   $('#again').onclick = () => setStep(2);
-  if (state.mode === 'rerun') bindRerunControls();
   document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
     document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
     document.querySelectorAll('.splitpane').forEach(p => p.hidden = p.dataset.i !== b.dataset.i);
@@ -459,142 +443,32 @@ function splitsCard(R) {
   const valid = R.map((r, i) => r.valid ? i : -1).filter(i => i >= 0);
   if (!valid.length) return '';
   const pane = (r, i) => `<div class="splitpane" data-i="${i}"${i !== valid[0] ? ' hidden' : ''}>
-    <table class="splits"><thead><tr><th>#</th><th>Leg</th><th>Split</th><th>Rank</th><th>Best</th><th>Behind best</th><th>%</th><th>Cumulative</th><th>Cum. rank</th><th>Cum. behind winner</th><th>Time loss</th></tr></thead><tbody>
+    <table class="splits"><thead><tr><th>#</th><th>Leg</th><th>Split</th><th>Rank</th><th>Best</th><th>Behind best</th><th>%</th><th>Cumulative</th><th>Cum. rank</th><th>Cum. behind leader</th><th>Time loss</th></tr></thead><tbody>
     ${r.legs.map(l => `<tr class="${l.loss > 0 ? 'lossrow' : ''}"><td>${l.i + 1}</td><td>${esc(l.label)}</td><td>${fmt(l.t)}</td><td>${l.rank ?? '–'}</td><td>${fmt(l.best)}</td>
       <td style="background:${heat(l.pct)}">${l.behind > 0 ? '+' + fmt(l.behind) : '0:00'}</td><td style="background:${heat(l.pct)}">${l.pct.toFixed(0)}%</td>
-      <td>${fmt(l.cum)}</td><td>${l.cumRank ?? '–'}</td><td class="${l.cumBehindWin > 0 ? 'worse' : l.cumBehindWin < 0 ? 'better' : 'same'}">${l.cumBehindWin === 0 ? '0:00' : fmt(l.cumBehindWin, { plus: true })}</td><td>${l.loss > 0 ? fmt(l.loss) : ''}</td></tr>`).join('')}
+      <td>${fmt(l.cum)}</td><td>${l.cumRank ?? '–'}</td><td class="${l.cumBehindLead > 0 ? 'worse' : l.cumBehindLead < 0 ? 'better' : 'same'}">${l.cumBehindLead === 0 ? '0:00' : fmt(l.cumBehindLead, { plus: true })}</td><td>${l.loss > 0 ? fmt(l.loss) : ''}</td></tr>`).join('')}
     <tr><td></td><td><b>Total</b></td><td><b>${fmt(r.total)}</b></td><td><b>${r.rank}</b></td><td><b>${fmt(r.superman)}</b></td><td><b>+${fmt(r.behindSuper)}</b></td><td><b>${r.pctSuper.toFixed(1)}%</b></td><td></td><td></td><td class="${r.behindWinner > 0 ? 'worse' : 'better'}"><b>${r.behindWinner === 0 ? '0:00' : fmt(r.behindWinner, { plus: true })}</b></td><td><b>${fmt(r.lossTotal)}</b></td></tr>
     </tbody></table></div>`;
   return `<div class="cardwide"><h3>Full splits (Mesh-O style)</h3>
     <div class="tabs">${valid.map((i, k) => `<button data-i="${i}" class="${k === 0 ? 'on' : ''}">${LBL[i]}: ${esc(R[i].data.event.name.slice(0, 32))}</button>`).join('')}</div>
     ${valid.map(i => pane(R[i], i)).join('')}
-    <div class="note">“Best” is the fastest split on that leg in the class; “Behind best” and % are measured against it (the “superman” total is the sum of the best column). “Cum. behind winner” is your running total minus the winner’s running total at that control: green/negative means you were ahead of the winner at that point.</div></div>`;
-}
-
-/* ------------------------------------------------ second-run estimate */
-const RERUN_DEFAULTS = { gain: 3.5, band: 4, recover: 100 };
-const rerun = { ...RERUN_DEFAULTS, ctx: null };
-const median = a => { const b = a.slice().sort((x, y) => x - y), m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
-
-// Builds {actual, predicted} datasets for one athlete.
-function modelSecondRun(A, p) {
-  const me = A.me, best = A.best, n = A.n;
-  const g = median(me.legs.map((l, i) => l.t / best[i]));            // typical pace vs best split on each leg
-  const hasWs = me.legs.some(l => l.loss > 0) || me.loss > 0;       // did WinSplits supply time loss?
-  const estLoss = me.legs.map((l, i) => hasWs ? l.loss : Math.max(0, l.t - (1 + p.band / 100) * g * best[i]));
-  const newT = me.legs.map((l, i) => {
-    const clean = l.t - estLoss[i] * p.recover / 100;
-    return Math.max(Math.round(clean * (1 - p.gain / 100)), Math.ceil(0.97 * best[i]));
-  });
-  const others = A.ok.filter(r => r !== me);
-  let run = 0;
-  const cum = newT.map(t => (run += t));
-  const predRunner = {
-    ...me, status: 'ok', total: run, loss: Math.round(estLoss.reduce((s, x) => s + x, 0) * (1 - p.recover / 100)),
-    legs: newT.map((t, i) => ({ t, loss: 0, rank: 1 + others.filter(r => r.legs[i].t < t).length })),
-    cum: cum.map((t, i) => ({ t, rank: 1 + others.filter(r => r.cum[i] && r.cum[i].t != null && r.cum[i].t < t).length })),
-  };
-  const actualRunner = { ...me, loss: Math.round(estLoss.reduce((s, x) => s + x, 0)), legs: me.legs.map((l, i) => ({ ...l, loss: Math.round(estLoss[i]) })) };
-  const swap = r => ({ ...A.data, runners: A.data.runners.map(x => x === me ? r : x) });
-  return { g, hasWs, estLoss, total: run, others, actualData: swap(actualRunner), predData: swap(predRunner) };
-}
-
-function scenarioRows(A, p) {
-  return [Math.max(0, p.gain - 2), p.gain, p.gain + 3].map(gain => {
-    const m = modelSecondRun(A, { ...p, gain });
-    const place = 1 + m.others.filter(r => r.total < m.total).length;
-    return { gain, total: m.total, place, behind: m.total - Math.min(m.total, ...m.others.map(r => r.total)) };
-  });
-}
-
-function rerunCard(A, B, M, name) {
-  const sc = scenarioRows(A, rerun);
-  const lossLegs = M.estLoss.map((x, i) => x > 0.5 ? i + 1 : null).filter(Boolean);
-  const lossSum = M.estLoss.reduce((s, x) => s + x, 0);
-  const dT = B.total - A.total;
-  return `<div class="cardwide rerun">
-    <h3>Estimated second run: ${esc(name)}</h3>
-    <div class="kpis big">
-      <div class="kpi"><div class="v">${fmt(A.total)}</div><div class="l">Actual · ${A.rank}/${A.field}</div></div>
-      <div class="kpi hi"><div class="v">${fmt(B.total)}</div><div class="l">Estimated 2nd run · ${B.rank}/${B.field}</div></div>
-      <div class="kpi"><div class="v">${signed(dT, fmt)}</div><div class="l">Change (${pct(dT / A.total * 100)})</div></div>
-      <div class="kpi"><div class="v">${pct(B.pctWinner)}</div><div class="l">Behind winner (was ${pct(A.pctWinner)})</div></div>
-    </div>
-    <div class="sliders">
-      <label>Course knowledge gain <b id="vGain">${rerun.gain}%</b><input type="range" id="rGain" min="0" max="10" step="0.5" value="${rerun.gain}"><small>Faster running because you know every control, no reading or hesitation.</small></label>
-      <label>Mistake threshold <b id="vBand">${rerun.band}%</b><input type="range" id="rBand" min="0" max="10" step="0.5" value="${rerun.band}"><small>A leg counts as a mistake/bad route if it is this much slower than your own typical pace.</small></label>
-      <label>Mistakes avoided <b id="vRec">${rerun.recover}%</b><input type="range" id="rRec" min="0" max="100" step="5" value="${rerun.recover}"><small>100% = fresh and perfectly executed.</small></label>
-      <button class="btn" id="rReset">Reset</button>
-    </div>
-    <table class="cmp scen"><thead><tr><th>Scenario (knowledge gain)</th><th>Time</th><th>Place</th><th>Behind winner</th></tr></thead><tbody>
-      ${[['Cautious', sc[0]], ['Expected', sc[1]], ['Optimistic', sc[2]]].map(([n, r]) => `<tr><td class="name">${n} (${r.gain}%)</td><td>${fmt(r.total)}</td><td>${r.place}/${A.field}</td><td>${r.behind > 0 ? '+' + fmt(r.behind) : 'wins'}</td></tr>`).join('')}
-    </tbody></table>
-    <h3 style="margin-top:14px">How the estimate is built</h3>
-    <ul class="insights">
-      <li class="info">Your <b>running pace</b> is about ${(M.g * 100 - 100).toFixed(0)}% slower than the best split on a typical leg (median of all ${A.n} legs). That gap is kept: knowing the course doesn’t make you faster than your legs allow.</li>
-      <li class="${lossLegs.length ? 'bad' : 'good'}"><b>Time loss:</b> ${M.hasWs ? 'WinSplits’ own time-loss figures are used.' : 'WinSplits had no time-loss figures for this event, so legs more than ' + rerun.band + '% slower than your own typical pace are treated as mistakes or poor route choices.'}
-        ${lossLegs.length ? `That is ${fmt(lossSum)} over ${lossLegs.length} leg${lossLegs.length > 1 ? 's' : ''} (leg${lossLegs.length > 1 ? 's' : ''} ${lossLegs.join(', ')}); the estimate removes ${rerun.recover}% of it.` : 'No leg stood out, so there is almost nothing to recover from.'}</li>
-      <li class="good"><b>Knowing the course:</b> every remaining leg is ${rerun.gain}% faster, and no leg goes below 97% of the best split in the class.</li>
-      <li class="info"><b>Fresh legs:</b> no fatigue or pacing fade is applied; your leg-to-leg pattern in the real run is kept.</li>
-      <li class="info"><b>Limits:</b> split data can’t show which route you took or what you misread, so route-choice savings are only picked up where a leg was clearly slower than your normal pace. Treat the result as a plausible range, not a prediction.</li>
-    </ul></div>`;
-}
-
-async function runRerun(a) {
-  showError('');
-  setStep(3);
-  $('#results').innerHTML = '<div class="loading"><span class="spin"></span> Modelling second run…</div>';
-  try {
-    const data = await api(`/api/event/${state.races[0].id}/class/${a.cat}`);
-    const A0 = analyse(data, a.name);
-    if (!A0.valid) { LBL = ['Actual run', 'Estimated 2nd run']; renderResults(A0, A0, a.name, [a, a]); return; }
-    rerun.ctx = { A0, a, name: a.name };
-    const url = new URL(location.href);
-    url.search = new URLSearchParams({ a: state.races[0].id, n: a.name, ca: a.cat, mode: 'rerun' }).toString();
-    history.replaceState(null, '', url);
-    drawRerun();
-  } catch (e) { $('#results').innerHTML = ''; showError(e.message); }
-}
-
-function drawRerun() {
-  const { A0, a, name } = rerun.ctx;
-  const M = modelSecondRun(A0, rerun);
-  const A = analyse(M.actualData, name), B = analyse(M.predData, name);
-  LBL = ['Actual run', 'Estimated 2nd run'];
-  renderResults(A, B, name, [a, a], rerunCard(A, B, M, name));
-}
-
-function bindRerunControls() {
-  const bind = (id, key, out, suffix) => {
-    const el = $(id); if (!el) return;
-    el.oninput = () => { $(out).textContent = el.value + suffix; };
-    el.onchange = () => { rerun[key] = +el.value; drawRerun(); };
-  };
-  bind('#rGain', 'gain', '#vGain', '%'); bind('#rBand', 'band', '#vBand', '%'); bind('#rRec', 'recover', '#vRec', '%');
-  const r = $('#rReset'); if (r) r.onclick = () => { Object.assign(rerun, RERUN_DEFAULTS); drawRerun(); };
+    <div class="note">“Best” is the fastest split on that leg in the class; “Behind best” and % are measured against it (the “superman” total is the sum of the best column). “Cum. behind leader” is your running total minus the running total of whoever was fastest to that control (the leader at that point, not necessarily the eventual winner). At the finish it equals the gap to the winner.</div></div>`;
 }
 
 /* -------------------------------------------------------- deep links */
 (async function boot() {
   const p = new URLSearchParams(location.search);
   const a = +p.get('a'), b = +p.get('b'), n = p.get('n'), ca = p.get('ca'), cb = p.get('cb');
-  const isRerun = p.get('mode') === 'rerun';
-  if (!a || (!b && !isRerun)) return;
+  if (!a || !b) return;
   try {
-    if (isRerun) setMode('rerun');
-    await Promise.all([pickers[0].choose(a), isRerun ? null : pickers[1].choose(b)]);
-    if (!(state.races[0] && (isRerun || state.races[1]))) return;
+    await Promise.all([pickers[0].choose(a), pickers[1].choose(b)]);
+    if (!(state.races[0] && state.races[1])) return;
     // fast path: the link already names the classes, so skip loading every class
-    if (n && ca != null && (isRerun || cb != null)) {
-      const A0 = { name: n, cat: +ca };
-      if (isRerun) runRerun(A0); else runCompare(A0, { name: n, cat: +cb });
-      return;
-    }
+    if (n && ca != null && cb != null) { runCompare({ name: n, cat: +ca }, { name: n, cat: +cb }); return; }
     await loadAthletes();
     if (!n) return;
     const k = nameKey(n);
     const find = (list, cat) => list.find(x => nameKey(x.name) === k && (cat == null || String(x.cat) === cat));
-    if (isRerun) { const x = find(state.athletes[0], ca); if (x) runRerun(x); return; }
     const x = find(state.athletes[0], ca);
     const y = a === b
       ? (cb != null && cb !== ca ? find(state.athletes[1], cb) : null) || state.athletes[1].find(z => nameKey(z.name) === k && x && z.cat !== x.cat)
