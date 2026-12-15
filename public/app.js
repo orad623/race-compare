@@ -224,10 +224,12 @@ function analyse(data, athleteName) {
   const winner = ok.reduce((a, b) => (b.total < a.total ? b : a));
   const rank = 1 + ok.filter(r => r.total < me.total).length;
 
+  let wRun = 0, mRun = 0;
   const legs = me.legs.map((l, i) => {
     const behind = l.t - best[i];
+    wRun += winner.legs[i].t; mRun += l.t;
     return { i, label: data.controls[i], t: l.t, best: best[i], behind, pct: behind / best[i] * 100, rank: l.rank, loss: l.loss || 0,
-      cum: me.cum[i] && me.cum[i].t, cumRank: me.cum[i] && me.cum[i].rank };
+      cumBehindWin: mRun - wRun, cum: me.cum[i] && me.cum[i].t, cumRank: me.cum[i] && me.cum[i].rank };
   });
   const lossTotal = me.loss || legs.reduce((s, l) => s + l.loss, 0);
   const behindWinner = me.total - winner.total;
@@ -457,16 +459,16 @@ function splitsCard(R) {
   const valid = R.map((r, i) => r.valid ? i : -1).filter(i => i >= 0);
   if (!valid.length) return '';
   const pane = (r, i) => `<div class="splitpane" data-i="${i}"${i !== valid[0] ? ' hidden' : ''}>
-    <table class="splits"><thead><tr><th>#</th><th>Leg</th><th>Split</th><th>Rank</th><th>Best</th><th>Behind best</th><th>%</th><th>Cumulative</th><th>Cum. rank</th><th>Time loss</th></tr></thead><tbody>
+    <table class="splits"><thead><tr><th>#</th><th>Leg</th><th>Split</th><th>Rank</th><th>Best</th><th>Behind best</th><th>%</th><th>Cumulative</th><th>Cum. rank</th><th>Cum. behind winner</th><th>Time loss</th></tr></thead><tbody>
     ${r.legs.map(l => `<tr class="${l.loss > 0 ? 'lossrow' : ''}"><td>${l.i + 1}</td><td>${esc(l.label)}</td><td>${fmt(l.t)}</td><td>${l.rank ?? '–'}</td><td>${fmt(l.best)}</td>
       <td style="background:${heat(l.pct)}">${l.behind > 0 ? '+' + fmt(l.behind) : '0:00'}</td><td style="background:${heat(l.pct)}">${l.pct.toFixed(0)}%</td>
-      <td>${fmt(l.cum)}</td><td>${l.cumRank ?? '–'}</td><td>${l.loss > 0 ? fmt(l.loss) : ''}</td></tr>`).join('')}
-    <tr><td></td><td><b>Total</b></td><td><b>${fmt(r.total)}</b></td><td><b>${r.rank}</b></td><td><b>${fmt(r.superman)}</b></td><td><b>+${fmt(r.behindSuper)}</b></td><td><b>${r.pctSuper.toFixed(1)}%</b></td><td></td><td></td><td><b>${fmt(r.lossTotal)}</b></td></tr>
+      <td>${fmt(l.cum)}</td><td>${l.cumRank ?? '–'}</td><td class="${l.cumBehindWin > 0 ? 'worse' : l.cumBehindWin < 0 ? 'better' : 'same'}">${l.cumBehindWin === 0 ? '0:00' : fmt(l.cumBehindWin, { plus: true })}</td><td>${l.loss > 0 ? fmt(l.loss) : ''}</td></tr>`).join('')}
+    <tr><td></td><td><b>Total</b></td><td><b>${fmt(r.total)}</b></td><td><b>${r.rank}</b></td><td><b>${fmt(r.superman)}</b></td><td><b>+${fmt(r.behindSuper)}</b></td><td><b>${r.pctSuper.toFixed(1)}%</b></td><td></td><td></td><td class="${r.behindWinner > 0 ? 'worse' : 'better'}"><b>${r.behindWinner === 0 ? '0:00' : fmt(r.behindWinner, { plus: true })}</b></td><td><b>${fmt(r.lossTotal)}</b></td></tr>
     </tbody></table></div>`;
   return `<div class="cardwide"><h3>Full splits (Mesh-O style)</h3>
     <div class="tabs">${valid.map((i, k) => `<button data-i="${i}" class="${k === 0 ? 'on' : ''}">${LBL[i]}: ${esc(R[i].data.event.name.slice(0, 32))}</button>`).join('')}</div>
     ${valid.map(i => pane(R[i], i)).join('')}
-    <div class="note">“Best” is the fastest split on that leg in the class; “Behind best” and % are measured against it (the “superman” total is the sum of the best column).</div></div>`;
+    <div class="note">“Best” is the fastest split on that leg in the class; “Behind best” and % are measured against it (the “superman” total is the sum of the best column). “Cum. behind winner” is your running total minus the winner’s running total at that control: green/negative means you were ahead of the winner at that point.</div></div>`;
 }
 
 /* ------------------------------------------------ second-run estimate */
@@ -582,6 +584,12 @@ function bindRerunControls() {
     if (isRerun) setMode('rerun');
     await Promise.all([pickers[0].choose(a), isRerun ? null : pickers[1].choose(b)]);
     if (!(state.races[0] && (isRerun || state.races[1]))) return;
+    // fast path: the link already names the classes, so skip loading every class
+    if (n && ca != null && (isRerun || cb != null)) {
+      const A0 = { name: n, cat: +ca };
+      if (isRerun) runRerun(A0); else runCompare(A0, { name: n, cat: +cb });
+      return;
+    }
     await loadAthletes();
     if (!n) return;
     const k = nameKey(n);
